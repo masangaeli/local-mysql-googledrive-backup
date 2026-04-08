@@ -1,66 +1,103 @@
 import json
-import os, sys
+import os
+import sys
+import subprocess
 import dropbox
 from dropbox.files import WriteMode
 from dropbox.exceptions import ApiError, AuthError
 
-# Detect script's folder
+# Detect script folder
 cwd = os.path.dirname(os.path.abspath(__file__))
 
-# Config Data
-config_data = []
+# Load config
+try:
+    with open(os.path.join(cwd, "config.json"), "r") as config_file:
+        config_data = json.load(config_file)
+except Exception as e:
+    sys.exit(f"Failed to read config.json: {e}")
 
-# Read Config Json File
-with open(os.path.join(cwd, "config.json"), "r") as config_file:
-    config_data = json.load(config_file)
+# Credentials
+db_name = config_data['db_name']
+db_user = config_data['db_user']
+db_pass = config_data['db_pass']
+db_port = str(config_data['db_port'])
+db_host = config_data['db_host']
+drp_token = config_data['drp_token']
+db_backup_name = config_data['db_backup_name']
 
-    # Credentials
-    db_name = config_data['db_name']
-    db_user = config_data['db_user']
-    db_pass = config_data['db_pass']
-    db_port = config_data['db_port']
-    db_host = config_data['db_host']
-    drp_token = config_data['drp_token']
-    db_backup_name = config_data['db_backup_name']
-
-# Take Database Backup
+# Backup file path
 backup_path = os.path.join(cwd, db_backup_name + ".sql")
-os.system("mysqldump -u " + db_user + " -p" + db_pass + " " + db_name + " > " + backup_path)
 
-# Add OAuth2 access token here.
-# You can generate one for yourself in the App Console.
-# See <https://blogs.dropbox.com/developers/2014/05/generate-an-access-token-for-your-own-account/>
-TOKEN = drp_token
-LOCALFILE = backup_path
-BACKUPPATH = '/Backup/' + db_backup_name + '.sql'
+# 🔍 Check mysqldump exists
+def check_mysqldump():
+    try:
+        subprocess.run(["mysqldump", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    except Exception:
+        sys.exit("ERROR: mysqldump is not installed or not in PATH")
 
-# Upload Database Backup
-dbx = dropbox.Dropbox(TOKEN)
+# 🗄️ Create database backup safely
+def create_backup():
+    print("Creating database backup...")
 
-# Uploads contents of LOCALFILE to Dropbox
-def backup_db():
-    with open(LOCALFILE, 'rb') as f:
-        # We use WriteMode=overwrite to make sure that the settings in the file
-        # are changed on upload
-        print("Uploading " + LOCALFILE + " to Dropbox as " + BACKUPPATH + "...")
-        try:
-            dbx.files_upload(f.read(), BACKUPPATH, mode=WriteMode('overwrite'))
+    try:
+        with open(backup_path, "w") as f:
+            subprocess.run([
+                "mysqldump",
+                "-h", db_host,
+                "-P", db_port,
+                "-u", db_user,
+                f"-p{db_pass}",
+                db_name
+            ], stdout=f, stderr=subprocess.PIPE, text=True, check=True)
 
-            # Delete Local Db File
-            os.system("rm -rf " + backup_path)
-        except ApiError as err:
-            # This checks for the specific error where a user doesn't have
-            # enough Dropbox space quota to upload this file
-            if (err.error.is_path() and
-                    err.error.get_path().reason.is_insufficient_space()):
-                sys.exit("ERROR: Cannot back up; insufficient space.")
-            elif err.user_message_text:
-                print(err.user_message_text)
-                sys.exit()
-            else:
-                print(err)
-                sys.exit()
+        print(f"Backup created at {backup_path}")
 
+    except subprocess.CalledProcessError as e:
+        print("mysqldump failed:")
+        print(e.stderr)
+        sys.exit(1)
 
-# Backup Local TXT File
-backup_db()
+# ☁️ Upload to Dropbox
+def upload_to_dropbox():
+    print("Connecting to Dropbox...")
+
+    try:
+        dbx = dropbox.Dropbox(drp_token)
+        dbx.users_get_current_account()
+    except AuthError:
+        sys.exit("ERROR: Invalid Dropbox access token")
+
+    dropbox_path = f"/Backup/{db_backup_name}.sql"
+
+    try:
+        with open(backup_path, "rb") as f:
+            print(f"Uploading {backup_path} to Dropbox as {dropbox_path}...")
+            dbx.files_upload(f.read(), dropbox_path, mode=WriteMode('overwrite'))
+
+        print("Upload successful!")
+
+    except ApiError as err:
+        if (err.error.is_path() and
+                err.error.get_path().reason.is_insufficient_space()):
+            sys.exit("ERROR: Dropbox storage full.")
+        else:
+            print(err)
+            sys.exit(1)
+
+# 🧹 Clean up local file
+def cleanup():
+    try:
+        os.remove(backup_path)
+        print("Local backup file removed.")
+    except Exception as e:
+        print(f"Warning: Failed to delete local file: {e}")
+
+# 🔁 Main flow
+def main():
+    check_mysqldump()
+    create_backup()
+    upload_to_dropbox()
+    cleanup()
+
+if __name__ == "__main__":
+    main()
