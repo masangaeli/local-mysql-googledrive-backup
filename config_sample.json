@@ -1,17 +1,19 @@
 {
- 
+
     "db_name": "sample_db",
-
     "db_user": "root",
-
     "db_pass": "",
-
     "db_port": "3306",
-
     "db_host": "127.0.0.1",
 
+    "db_backup_folder": "backup_folder",
     "db_backup_name": "sample_db",
+    
+    "drp_app_key": "",
+    "drp_app_secret": "",
+    "drp_refresh_token": "",
 
     "drp_token": ""
-    
+
 }
+
